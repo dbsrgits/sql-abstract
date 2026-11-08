@@ -1,5 +1,8 @@
 Revision history for SQL::Abstract
 
+  - maint/ is in no_index, so PAUSE stops indexing the maint helper
+    Chunkstrumenter (indexed since 2.000001)
+
 2.000003 - 2026-11-06
   - SECURITY, CVE-2026-121265: generate() (and so AUTOLOAD with
     allow_autoload) also treats an arrayref in its hashref or arrayref

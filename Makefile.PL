@@ -68,7 +68,7 @@ my %META = (
       'DBIx::Class::Storage::Debug::PrettyPrint',
       'DBIx::Class::SQLMaker::Role::SQLA2Passthrough',
     ],
-    directory => [ 't', 'xt', 'examples' ],
+    directory => [ 't', 'xt', 'examples', 'maint' ],
   },
 );
 
