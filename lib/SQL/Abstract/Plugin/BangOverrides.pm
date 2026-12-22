@@ -1,6 +1,6 @@
 package SQL::Abstract::Plugin::BangOverrides;
 
-our $VERSION = '2.000003';
+our $VERSION = '2.000003_01';
 $VERSION = eval $VERSION if $VERSION =~ /_/; # numify for warning-free dev releases
 
 use Moo;
