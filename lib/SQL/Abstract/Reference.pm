@@ -1036,7 +1036,11 @@ The fields clause is expanded as a list expression if an arrayref, and
 otherwise passed through.
 
 The from clause may either be an expr, a literal, an arrayref of column
-values, or a hashref mapping colum names to values.
+values, or a hashref mapping colum names to values. In the rows of a
+C<< { -values => [ ... ] } >> there the elements of a plain arrayref row
+are column values too. A row that is a hashref is an expression and
+becomes SQL, so never take rows from untrusted data unchecked; see the
+warning in L<SQL::Abstract/Inserting and Updating Hashes>.
 
 The returning clause is expanded as a list expr with an ident default.
 
@@ -1076,7 +1080,7 @@ The returning clause is expanded as a list expr with an ident default.
               [ ',', { -ident => [ 'bar' ] }, { -ident => [ 'baz' ] } ]
       } ] },
       from => { -select => {
-          from => { -ident => [ 'other' ] },
+          from => { -op => [ ',', { -ident => [ 'other' ] } ] },
           select => { -op =>
               [ ',', { -ident => [ 'bar' ] }, { -ident => [ 'baz' ] } ]
           },
@@ -1096,7 +1100,11 @@ set, where, and returning clauses.
 The target clause is expanded with an ident default.
 
 The set clause (if not already a list expr) is expanded as a hashref where
-the keys are identifiers to be set and the values are exprs/values.
+the keys are identifiers to be set and the values are column values: a
+scalar, arrayref or hashref is one bind value (see
+L<SQL::Abstract/hashref_expressions> and
+L<SQL::Abstract/array_datatypes>), so an expression is written as literal
+SQL.
 
 The where clauses is expanded as a normal expr.
 
@@ -1106,7 +1114,7 @@ The returning clause is expanded as a list expr with an ident default.
   { -update => {
       _ => 'foo',
       returning => [ 'id', 'baz' ],
-      set => { bar => 3, baz => { baz => { '+' => 1 } } },
+      set => { bar => 3, baz => \[ 'baz + ?', 1 ] },
       where => { -not => { -ident => 'quux' } },
   } }
 
@@ -1120,10 +1128,8 @@ The returning clause is expanded as a list expr with an ident default.
           ',', { -op =>
               [ '=', { -ident => [ 'bar' ] }, { -bind => [ 'bar', 3 ] } ]
           }, { -op => [
-              '=', { -ident => [ 'baz' ] }, { -op => [
-                  '+', { -ident => [ 'baz' ] },
-                  { -bind => [ 'baz', 1 ] },
-              ] },
+              '=', { -ident => [ 'baz' ] },
+              { -literal => [ 'baz + ?', 1 ] },
           ] },
       ] },
       target => { -ident => [ 'foo' ] },

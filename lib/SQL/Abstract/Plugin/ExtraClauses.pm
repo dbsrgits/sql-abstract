@@ -57,7 +57,16 @@ sub register_extensions {
       "update.update", '_expand_update_clause_target',
       'delete.using' => '_expand_from_list',
       'insert.rowvalues' => sub {
-        +(from => $_[0]->expand_expr({ -values => $_[2] }));
+        my ($plugin, undef, $rows) = @_;
+        my $sqla = $plugin->sqla;
+        # a row is a list of column values, never an expression
+        +(from => $sqla->expand_expr({ -values => [
+          map +(ref($_) eq 'HASH' && !$sqla->{hashref_expressions}
+            ? $sqla->puke('A rowvalues row must be an arrayref of column'
+                . ' values, not a hashref (see hashref_expressions)')
+            : $sqla->_bind_insert_row($_)
+          ), ref($rows) eq 'ARRAY' ? @$rows : $rows
+        ] }));
       },
       'insert.select' => sub {
         +(from => $_[0]->expand_expr({ -select => $_[2] }));
@@ -736,7 +745,7 @@ your database for what is and isn't allowed in practice.
   { -update => {
       _ => 'employees',
       from => 'accounts',
-      set => { sales_count => { sales_count => { '+' => \1 } } },
+      set => { sales_count => \'sales_count + 1' },
       where => {
         'accounts.name' => { '=' => \"'Acme Corporation'" },
         'employees.id' => { -ident => 'accounts.sales_person' },
@@ -748,10 +757,8 @@ your database for what is and isn't allowed in practice.
       from => { -ident => [ 'accounts' ] },
       set => { -op => [
           ',', { -op => [
-              '=', { -ident => [ 'sales_count' ] }, { -op => [
-                  '+', { -ident => [ 'sales_count' ] },
-                  { -literal => [ 1 ] },
-              ] },
+              '=', { -ident => [ 'sales_count' ] },
+              { -literal => [ 'sales_count + 1' ] },
           ] },
       ] },
       target => { -ident => [ 'employees' ] },
@@ -811,7 +818,13 @@ and
 
   { from => { -values ... } }
 
-respectively:
+respectively, except that rowvalues is not plain shorthand: it refuses
+a row that is a hashref (it dies, unless C<hashref_expressions> is
+set), while C<-values> reads such a row as an expression, which goes
+into the SQL text. The elements of a row are column values in both, as
+in C<insert>: a hashref or an arrayref is one bind value (see
+L<SQL::Abstract/hashref_expressions> and
+L<SQL::Abstract/array_datatypes>).
 
   # expr
   { -insert =>
@@ -846,7 +859,7 @@ respectively:
   # aqt
   { -insert => {
       from => { -select => {
-          from => { -ident => [ 'old_numbers' ] },
+          from => { -op => [ ',', { -ident => [ 'old_numbers' ] } ] },
           select => { -op => [ ',', { -ident => [ '*' ] } ] },
       } },
       target => { -ident => [ 'numbers' ] },
@@ -930,7 +943,7 @@ currently updating:
           } },
         },
       ],
-      set => { path => { -ident => [ 'tree', 'path' ] } },
+      set => { path => \'tree.path' },
   } }
 
   # query

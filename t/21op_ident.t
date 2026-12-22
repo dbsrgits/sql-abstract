@@ -11,6 +11,7 @@ for my $q ('', '"') {
   my $sql_maker = SQL::Abstract->new(
     quote_char => $q,
     name_sep => $q ? '.' : '',
+    hashref_expressions => 1,
   );
 
   throws_ok {

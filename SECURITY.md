@@ -49,8 +49,12 @@ SQL::Abstract turns Perl data structures into SQL plus bind values.
 Its job is to make sure that **values** end up as bind values, never
 in the SQL text. It is a security issue if:
 
-- a value (a where value, insert or update data, a -in / -between
-  list, a bind value) ends up in the SQL text instead of in @bind
+- a value (a where value, a column value of insert or update, a -in /
+  -between list, a bind value) ends up in the SQL text instead of in
+  @bind. A column value of insert or update is one with the default
+  options whatever it contains, hashrefs and arrayrefs included. (A
+  where value that is a hashref or arrayref is operator syntax, see
+  below)
 - an identifier quoted with `quote_char` can break out of its quotes
 - `injection_guard` lets through something its documentation says it
   rejects
@@ -72,7 +76,18 @@ behaviour and the calling code is responsible for them:
   (that is its documented second calling form). Call it in list context
   to get bind values.
 - **Operator names** (`-op` keys, `special_ops`, `unary_ops`) are code,
-  not data. Do not build them from untrusted input.
+  not data. Do not build them from untrusted input. This covers hashrefs
+  in a where clause, and column values of insert and update only with
+  `hashref_expressions`: a where value decoded from JSON can be a hashref
+  full of operators, so check that it is a plain scalar or write
+  `{ -value => $x }`.
+- **Parts of an insert or update statement are code, not column
+  values.** These three turn a hashref into SQL and must not be built
+  from untrusted input: a row in insert's `from => { -values => [...] }`
+  that is itself a hashref; operators written into insert's `from` (such
+  as `-literal`, `-row` or `-select`); and a `set` that is a ready-made
+  list, `{ -op => [ ",", ... ] }`, in the statement form
+  (`update(\%statement)`, `{ -update => ... }`).
 - `injection_guard` is a last-resort check for a few obvious patterns,
   not a full SQL injection filter.
 - SQL::Abstract::Tree only formats SQL for humans (debug output, test

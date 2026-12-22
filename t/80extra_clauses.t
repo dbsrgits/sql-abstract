@@ -7,6 +7,10 @@ use SQL::Abstract;
 
 my $sqlac = SQL::Abstract->new->plugin('+ExtraClauses');
 
+# for the statements below whose set values are expressions
+my $sqlae = SQL::Abstract->new(hashref_expressions => 1)
+                         ->plugin('+ExtraClauses');
+
 is_deeply(
   [ $sqlac->statement_list ],
   [ sort qw(select update insert delete) ],
@@ -48,7 +52,7 @@ is_same_sql_bind(
   [ 1, 2, 3, 4 ],
 );
 
-($sql) = $sqlac->update({
+($sql) = $sqlae->update({
   update => 'employees',
   set => { sales_count => { sales_count => { '+', \1 } } },
   from => 'accounts',
@@ -66,7 +70,7 @@ is_same_sql(
   }
 );
 
-($sql) = $sqlac->update({
+($sql) = $sqlae->update({
   update => [ qw(tab1 tab2) ],
   set => {
     'tab1.column1' => { -ident => 'value1' },
@@ -221,7 +225,7 @@ is_same_sql(
   q{WITH foo AS (SELECT 1) SELECT * FROM foo},
 );
 
-$sql = $sqlac->update({
+$sql = $sqlae->update({
   _ => [ 'tree_table', -join => {
       to => { -select => {
         with_recursive => [
@@ -442,7 +446,7 @@ is_same_sql_bind(
     )]
 );
 
-($sql, @bind) = $sqlac->update({
+($sql, @bind) = $sqlae->update({
   _ => ['survey'],
   set => {
     license_id => { -ident => 'info.default_license_id' },

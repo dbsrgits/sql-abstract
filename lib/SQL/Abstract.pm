@@ -314,7 +314,8 @@ sub new {
   $opt{logic} = $opt{logic} ? uc $opt{logic} : 'OR';
 
   # an arrayref as a column value in insert / update is one bind value;
-  # literal SQL is \[ $sql, @bind ] (array_datatypes => 0 for the old way)
+  # literal SQL is \[ $sql, @bind ] (array_datatypes => 0 for the old way).
+  # A hashref there is one too, unless hashref_expressions is set.
   $opt{array_datatypes} = 1 unless defined $opt{array_datatypes};
 
   # how to return bind vars
@@ -516,6 +517,14 @@ sub insert {
       $table;
     } else {
       my %clauses = (target => $table, values => $data, %{$options||{}});
+      # this hash is a column map: expand it here, so that a key starting
+      # with - is a column name, not an expression as in the statement form
+      if (ref($data) eq 'HASH' and !$self->{hashref_expressions}
+          and grep(/^-/, keys %$data)
+          and !grep(exists +($options||{})->{$_}, qw(values from !values))) {
+        delete $clauses{values};
+        %clauses = (%clauses, $self->_expand_insert_column_map($data));
+      }
       \%clauses;
     }
   };
@@ -537,16 +546,48 @@ sub _expand_insert_clause_fields {
 sub _expand_insert_clause_from {
   my ($self, undef, $data) = @_;
   if (ref($data) eq 'HASH' and (keys(%$data))[0] =~ /^-/) {
-    return $self->expand_expr($data);
+    return $self->expand_expr($self->_bind_insert_values_node($data));
   }
   if (my $literal = is_literal_value($data)) {
     return (from => { -literal => $literal });
   }
+  return $self->_expand_insert_column_map($data);
+}
+
+sub _expand_insert_column_map {
+  my ($self, $data) = @_;
   my ($f_aqt, $v_aqt) = $self->_expand_insert_values($data);
   return (
     from => { -values => [ $v_aqt ] },
     ($f_aqt ? (fields => $f_aqt) : ()),
   );
+}
+
+# { -values => [ ... ] } as the source of an insert: the rows are column values
+sub _bind_insert_values_node {
+  my ($self, $node) = @_;
+  return $node unless keys %$node == 1;
+  my ($key, $rows) = %$node;
+  (my $op = $key) =~ s/ [_\s]? \d+ $//x;
+  return $node unless $self->_normalize_op($op) eq 'values';
+  return +{ $key => [
+    map $self->_bind_insert_row($_), ref($rows) eq 'ARRAY' ? @$rows : $rows
+  ] };
+}
+
+# The elements of a plain arrayref row are column values: a hashref (and,
+# with array_datatypes, an arrayref) is turned into its bind node here, before
+# the row is expanded as a list of expressions. A row that is a hashref is an
+# expression such as an expanded { -row => [ ... ] } and is left alone.
+sub _bind_insert_row {
+  my ($self, $row) = @_;
+  return $row unless ref($row) eq 'ARRAY';
+  return [ map +(
+    (ref($_) eq 'HASH' && !$self->{hashref_expressions})
+      || (ref($_) eq 'ARRAY' && $self->{array_datatypes})
+    ? $self->_expand_insert_value($_)
+    : $_
+  ), @$row ];
 }
 
 sub _expand_insert_clause_returning {
@@ -631,6 +672,8 @@ sub _expand_insert_value {
     return +{ -literal => $v };
   }
   if (ref($v) eq 'HASH') {
+    return $self->_bind_hashref_value($k, $v)
+      unless $self->{hashref_expressions};
     if (grep !/^-/, keys %$v) {
       # pass a plain hashref straight through as a bind value; this is how
       # e.g. a Postgres json/jsonb column value is supplied (GH#18, RT#120676)
@@ -641,6 +684,16 @@ sub _expand_insert_value {
     return +{ -bind => [ $k, undef ] };
   }
   return $self->expand_expr($v);
+}
+
+# a hashref as a column value is data, typically decoded JSON, so its keys
+# are never read as operators: it is one bind value. { -value => $x } binds
+# $x, which is not expanded either.
+sub _bind_hashref_value {
+  my ($self, $k, $v) = @_;
+  return +{ -bind => [
+    $k, (keys %$v == 1 && exists $v->{-value}) ? $v->{-value} : $v
+  ] };
 }
 
 
@@ -660,6 +713,10 @@ sub update {
       @clauses{qw(target set where)} = ($table, $set, $where);
       $self->puke("Unsupported data type specified to \$sql->update")
         unless ref($clauses{set}) eq 'HASH';
+      # this hash is a column map: expand it here, so that a key -op is a
+      # column name, not a ready made SET list as in the statement form
+      $clauses{set} = $self->_expand_update_set_values(undef, $set)
+        if exists $set->{-op} and !$self->{hashref_expressions};
       @clauses{keys %$options} = values %$options;
       \%clauses;
     }
@@ -696,6 +753,8 @@ sub _expand_update_set_values {
         ? ($self->{array_datatypes}
             ? [ $k, +{ -bind => [ $k, $v ] } ]
             : [ $k, +{ -literal => $v } ])
+        : (ref($v) eq 'HASH' && !$self->{hashref_expressions})
+        ? [ $k, $self->_bind_hashref_value($k, $v) ]
         : do {
             local our $Cur_Col_Meta = $k;
             [ $k, $self->_expand_expr($v) ]
@@ -2118,6 +2177,13 @@ sub values {
           },
           SCALARREF => sub {  # literal SQL without bind
           },
+          HASHREF => sub {    # the binds insert gives this value
+            local our $Cur_Col_Meta = $k;
+            my (undef, @bind) = @{ $self->render_aqt(
+              $self->_expand_insert_value($v)
+            ) };
+            push @all_bind, @bind;
+          },
           SCALAR_or_UNDEF => sub {
             push @all_bind, $self->_bindtype($k, $v);
           },
@@ -2315,6 +2381,49 @@ This results in:
 
     @bind = (['Mercury', 'Venus', 'Earth', 'Mars']);
 
+
+=head2 Inserting and Updating Hashes
+
+A hashref as a column value in C<insert> or C<update> is one bind
+value, for instance for a JSON column (your database layer has to
+know how to serialize it):
+
+    my($stmt, @bind) = $sql->update('people', {
+        prefs => { theme => 'dark' },
+    });
+
+    $stmt = "UPDATE people SET prefs = ?"
+    @bind = ({ theme => 'dark' })
+
+Its keys are not read as operators. The only exception is
+C<< { -value => $x } >>, which binds C<$x>; use it to bind a hashref
+that itself has the single key C<-value>. Where a column value used to
+be an expression, write literal SQL instead, or set
+L</hashref_expressions>:
+
+    { name => \'other_col' }              # not { -ident => 'other_col' }
+    { name => \[ 'LOWER(?)', $name ] }    # not { -lower => $name }
+
+In the statement forms (C<< update(\%statement) >> and
+C<< { -update => ... } >>) the statement hash is code: a C<set> that is
+already a list expression, C<< { -op => [ ',', ... ] } >>, is used as it
+is. Do not take the whole C<set> from untrusted data there, use
+C<< update($table, \%fieldvals, \%where) >>. Likewise the C<from> of
+an insert statement is code; in the rows of a
+C<< { -values => [ ... ] } >> there, the elements of a plain arrayref
+row are column values, and a row that is a hashref is an expression.
+
+B<Do not pass decoded JSON as those rows or as the whole C<from>:> a row
+that is a hashref becomes SQL, and so does an operator hashref as
+C<from>:
+
+    # from JSON: [ { "-literal": [ "(SELECT ...)" ] } ]
+    $sql->insert({ into => 't', from => { -values => $rows } });
+    # INSERT INTO t VALUES (SELECT ...)
+
+Check that every row is an arrayref, or use C<rowvalues> of
+L<SQL::Abstract::Plugin::ExtraClauses>, which dies on a hashref row
+(unless L</hashref_expressions> is set).
 
 =head2 Inserting and Updating SQL
 
@@ -2656,6 +2765,42 @@ SQL text and the rest become bind values. Do not use it with data that
 can come from outside - a JSON array or a repeated form field turns
 into an arrayref, and its first element ends up in the SQL as-is.
 
+=item hashref_expressions
+
+Off by default: a hashref as a column value in INSERT or UPDATE (and
+in C<values>) is one bind value, whatever its keys are, for instance a
+JSON column value handed to the DBI layer. C<< { -value => $x } >> is
+the one exception and binds C<$x>.
+
+C<< hashref_expressions => 1 >> restores the behaviour from before
+2.000004: such a hashref is an expression like
+C<< { -ident => 'col' } >>. (In C<insert> only a hashref whose keys
+all start with C<-> is an expression there, in C<update> every hashref
+is.) It also restores these:
+
+=over
+
+=item *
+
+in C<< update($table, \%fieldvals) >>, a key C<-op> holding a list,
+C<< { -op => [ ',', ... ] } >>, is used as the whole C<SET> list
+
+=item *
+
+in C<< insert($table, \%fieldvals) >>, keys starting with C<-> can be
+read as operators instead of column names
+
+=item *
+
+C<rowvalues> of L<SQL::Abstract::Plugin::ExtraClauses> takes a row that
+is a hashref, as an expression
+
+=back
+
+Do not use it with data that can come from outside - a decoded
+JSON object turns into a hashref, and C<< { "-literal": [ ... ] } >>
+puts its content into the SQL as-is. C<< array_datatypes => 0 >> does
+not switch this on.
 
 =item special_ops
 
@@ -2677,8 +2822,10 @@ See section L</"UNARY OPERATORS"> for details.
 
 This is the simplest function. You simply give it a table name
 and either an arrayref of values or hashref of field/value pairs.
+The hash is a column map whatever its keys are.
 It returns an SQL INSERT statement and a list of bind values.
-See the sections on L</"Inserting and Updating Arrays"> and
+See the sections on L</"Inserting and Updating Arrays">,
+L</"Inserting and Updating Hashes"> and
 L</"Inserting and Updating SQL"> for information on how to insert
 with those data types.
 
@@ -2704,8 +2851,11 @@ be supported by all database engines.
 This takes a table, hashref of field/value pairs, and an optional
 hashref L<WHERE clause|/WHERE CLAUSES>. It returns an SQL UPDATE function and a list
 of bind values.
-See the sections on L</"Inserting and Updating Arrays"> and
-L</"Inserting and Updating SQL"> for information on how to insert
+A plain scalar, an arrayref or a hashref in C<\%fieldvals> is a value
+and ends up in the bind values, and the hash is a column map whatever
+its keys are. See the sections on
+L</"Inserting and Updating Arrays">, L</"Inserting and Updating Hashes">
+and L</"Inserting and Updating SQL"> for information on how to update
 with those data types.
 
 The optional C<\%options> hash reference may contain additional
@@ -2813,6 +2963,7 @@ section L<ORDER BY clause|/"ORDER BY CLAUSES"> for details.
 
 This just returns the values from the hash C<%data>, in the same
 order that would be returned from any of the other above queries.
+A hashref gives the bind values C<insert> would give for it.
 Using this allows you to markedly speed up your queries if you
 are affecting lots of rows. See below under the L</"PERFORMANCE"> section.
 
@@ -2946,6 +3097,17 @@ This module uses a variation on the idea from L<DBIx::Abstract>. It
 is B<NOT>, repeat I<not> 100% compatible. B<The main logic of this
 module is that things in arrays are OR'ed, and things in hashes
 are AND'ed.>
+
+B<Do not use decoded JSON (or any other untrusted data structure) as
+a hashref in a WHERE clause.> A hashref there is the operator syntax:
+a value from outside like C<< { "=": { "-literal": [ ... ] } } >> or
+C<< { "-ident": "password" } >> becomes SQL. Check that the value is a
+plain scalar, or say C<< { -value => $x } >>:
+
+    my %where = ( name => { -value => $input->{name} } );
+
+(In C<insert> and C<update> column values are bind values, see
+L</"Inserting and Updating Hashes">.)
 
 The easiest way to explain is to show lots of examples. After
 each C<%where> hash shown, it is assumed you used:
