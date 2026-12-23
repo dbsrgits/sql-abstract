@@ -1,9 +1,9 @@
 Revision history for SQL::Abstract
 
-2.000003_01 - 2026-12-22
-  - SECURITY: a hashref as a column value in insert() or update() (and
-    values(), the -insert / -update statements, and the elements of an
-    ExtraClauses rowvalues row or of a row in insert's
+  - SECURITY, CVE-2026-121265 follow-up (CWE-89): a hashref as a
+    column value in insert() or update() (and values(), the
+    -insert / -update statements, and the elements of an ExtraClauses
+    rowvalues row or of a row in insert's
     from => { -values => ... }) is one bind value. Before, its keys were
     operators: a decoded JSON object like
     { name => { "-literal" => [ "(SELECT ...)" ] } } gave
@@ -18,16 +18,18 @@ Revision history for SQL::Abstract
     decoded JSON there as a hashref. A row in from => { -values => ... }
     that is itself a hashref is still SQL: check rows from outside, or
     use rowvalues. Reported by Jorge Cordova Pelayo.
-  - SECURITY: the hash of update($table, \%set) is always a column map.
-    Before, { -op => [ ",", ... ] } was used as the SET list, so
+  - SECURITY, CVE-2026-121265 follow-up (CWE-89): the hash of
+    update($table, \%set) is always a column map. Before,
+    { -op => [ ",", ... ] } was used as the SET list, so
     { -op => [ ",", { -literal => [ "is_admin = 1" ] } ] } gave
     UPDATE t SET is_admin = 1. The statement form still takes such a
     list. An ExtraClauses rowvalues row that is a hashref dies:
     { -literal => [ "(SELECT ...)" ] } as a row went into the SQL text.
     hashref_expressions => 1 restores both old behaviours.
-  - SECURITY: an arrayref in an ExtraClauses rowvalues row, or in a row
-    of insert's from => { -values => ... }, is one bind value. Before,
-    it was read as a list of conditions: [ "is_admin = 1", 1 ] gave
+  - SECURITY, CVE-2026-121265 follow-up (CWE-89): an arrayref in an
+    ExtraClauses rowvalues row, or in a row of insert's
+    from => { -values => ... }, is one bind value. Before, it was read
+    as a list of conditions: [ "is_admin = 1", 1 ] gave
     VALUES (is_admin = 1 = ?). array_datatypes => 0 restores that.
   - a key starting with - in the hash of insert($table, \%data) is a
     column name; before, it could give a broken INSERT INTO t

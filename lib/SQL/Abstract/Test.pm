@@ -1,6 +1,6 @@
 package SQL::Abstract::Test; # see doc at end of file
 
-our $VERSION = '2.000003_01';
+our $VERSION = '2.000004';
 $VERSION = eval $VERSION if $VERSION =~ /_/; # numify for warning-free dev releases
 
 use strict;

@@ -1,6 +1,6 @@
 package SQL::Abstract::Reference;
 
-our $VERSION = '2.000003_01';
+our $VERSION = '2.000004';
 $VERSION = eval $VERSION if $VERSION =~ /_/; # numify for warning-free dev releases
 
 1;
