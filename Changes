@@ -1,5 +1,6 @@
 Revision history for SQL::Abstract
 
+2.000004 - 2026-12-24
   - SECURITY, CVE-2026-159183: a hashref as a
     column value in insert() or update() (and values(), the
     -insert / -update statements, and the elements of an ExtraClauses
